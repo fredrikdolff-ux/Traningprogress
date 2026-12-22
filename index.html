@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UKA-PAIN · Styrke-heatmap</title>
+  <style>
+    :root { --bg:#0c0d10; --card:#16181d; --border:#262a33; --text:#f3f4f6; --muted:#9ca3af; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px 16px 48px; max-width:780px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:18px; flex-wrap:wrap; }
+    h1 { font-size:1.5rem; }
+    .subtitle, .updated { color:var(--muted); font-size:0.85rem; margin-top:4px; }
+    .toggle { display:inline-flex; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:3px; }
+    .toggle button { border:none; background:transparent; color:var(--muted); padding:7px 14px; border-radius:7px; font-weight:600; cursor:pointer; }
+    .toggle button.active { background:#272b36; color:var(--text); }
+    .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:16px; }
+    .kpi, .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px; }
+    .kpi-label { font-size:0.75rem; color:var(--muted); }
+    .kpi-val { font-size:1.25rem; font-weight:700; margin-top:4px; }
+    .bodies { display:grid; grid-template-columns:1fr 1fr; gap:12px; justify-items:center; }
+    .body-title { font-size:0.78rem; text-transform:uppercase; color:var(--muted); margin-bottom:6px; text-align:center; }
+    svg.body-svg { width:100%; max-width:210px; height:auto; }
+    .silhouette { fill:#1f232b; stroke:#323743; stroke-width:1.2; }
+    .muscle { fill:#2c313d; stroke:#111318; stroke-width:1.2; cursor:pointer; transition:fill 0.2s; }
+    .muscle:hover { stroke:#fff; stroke-width:1.8; }
+    .legend { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:10px; font-size:0.75rem; color:var(--muted); }
+    .legend-bar { width:130px; height:8px; border-radius:999px; background:linear-gradient(90deg,#2c313d 0%,#f59e0b 45%,#ef4444 100%); }
+    .detail-box { margin-top:12px; padding:12px; border-radius:10px; background:#101216; border:1px solid var(--border); font-size:0.88rem; }
+    table { width:100%; border-collapse:collapse; font-size:0.88rem; }
+    th, td { padding:8px 6px; border-bottom:1px solid var(--border); text-align:left; }
+    th.num, td.num { text-align:right; }
+    .dot { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Styrke-heatmap</h1>
+      <div class="subtitle">COROS APEX 4 aktiva set + normaliserad belastning</div>
+      <div class="updated" id="updatedAt"></div>
+    </div>
+    <div class="toggle">
+      <button id="btn7" class="active" onclick="setPeriod(7)">7 dagar</button>
+      <button id="btn28" onclick="setPeriod(28)">28 dagar</button>
+    </div>
+  </header>
+  <section class="kpis">
+    <div class="kpi"><div class="kpi-label">Pass</div><div class="kpi-val" id="kpiSessions">–</div></div>
+    <div class="kpi"><div class="kpi-label">Aktiva set</div><div class="kpi-val" id="kpiSets">–</div></div>
+    <div class="kpi"><div class="kpi-label">Belastning</div><div class="kpi-val" id="kpiLoad">–</div></div>
+  </section>
+  <section class="card">
+    <div class="bodies">
+      <div>
+        <div class="body-title">Framsida</div>
+        <svg class="body-svg" viewBox="0 0 200 420">
+          <circle class="silhouette" cx="100" cy="34" r="21" />
+          <rect class="silhouette" x="90" y="54" width="20" height="16" rx="5" />
+          <ellipse class="muscle" data-muscle="shoulders" cx="62" cy="88" rx="16" ry="18" />
+          <ellipse class="muscle" data-muscle="shoulders" cx="138" cy="88" rx="16" ry="18" />
+          <path class="muscle" data-muscle="chest" d="M72,74 L99,74 L99,112 L74,108 Z" />
+          <path class="muscle" data-muscle="chest" d="M128,74 L101,74 L101,112 L126,108 Z" />
+          <rect class="muscle" data-muscle="biceps" x="45" y="106" width="18" height="44" rx="8" />
+          <rect class="muscle" data-muscle="biceps" x="137" y="106" width="18" height="44" rx="8" />
+          <rect class="muscle" data-muscle="forearms" x="39" y="154" width="16" height="48" rx="7" />
+          <rect class="muscle" data-muscle="forearms" x="145" y="154" width="16" height="48" rx="7" />
+          <rect class="muscle" data-muscle="core" x="76" y="114" width="48" height="72" rx="10" />
+          <path class="muscle" data-muscle="quads" d="M70,192 L98,192 L94,284 L74,284 Z" />
+          <path class="muscle" data-muscle="quads" d="M102,192 L130,192 L126,284 L106,284 Z" />
+          <ellipse class="muscle" data-muscle="calves" cx="84" cy="336" rx="12" ry="42" />
+          <ellipse class="muscle" data-muscle="calves" cx="116" cy="336" rx="12" ry="42" />
+        </svg>
+      </div>
+      <div>
+        <div class="body-title">Baksida</div>
+        <svg class="body-svg" viewBox="0 0 200 420">
+          <circle class="silhouette" cx="100" cy="34" r="21" />
+          <rect class="silhouette" x="90" y="54" width="20" height="16" rx="5" />
+          <ellipse class="muscle" data-muscle="shoulders" cx="62" cy="88" rx="16" ry="18" />
+          <ellipse class="muscle" data-muscle="shoulders" cx="138" cy="88" rx="16" ry="18" />
+          <path class="muscle" data-muscle="upper_back" d="M70,74 L130,74 L118,118 L82,118 Z" />
+          <path class="muscle" data-muscle="lats" d="M68,108 L84,118 L84,162 L72,150 Z" />
+          <path class="muscle" data-muscle="lats" d="M132,108 L116,118 L116,162 L128,150 Z" />
+          <rect class="muscle" data-muscle="lower_back" x="85" y="122" width="30" height="58" rx="8" />
+          <rect class="muscle" data-muscle="triceps" x="45" y="106" width="18" height="44" rx="8" />
+          <rect class="muscle" data-muscle="triceps" x="137" y="106" width="18" height="44" rx="8" />
+          <rect class="muscle" data-muscle="forearms" x="39" y="154" width="16" height="48" rx="7" />
+          <rect class="muscle" data-muscle="forearms" x="145" y="154" width="16" height="48" rx="7" />
+          <ellipse class="muscle" data-muscle="glutes" cx="85" cy="196" rx="17" ry="18" />
+          <ellipse class="muscle" data-muscle="glutes" cx="115" cy="196" rx="17" ry="18" />
+          <path class="muscle" data-muscle="hamstrings" d="M72,216 L97,216 L94,288 L74,288 Z" />
+          <path class="muscle" data-muscle="hamstrings" d="M103,216 L128,216 L126,288 L106,288 Z" />
+          <ellipse class="muscle" data-muscle="calves" cx="84" cy="336" rx="13" ry="44" />
+          <ellipse class="muscle" data-muscle="calves" cx="116" cy="336" rx="13" ry="44" />
+        </svg>
+      </div>
+    </div>
+    <div class="legend"><span>Ingen</span><div class="legend-bar"></div><span>Max</span></div>
+    <div class="detail-box" id="detailBox"><strong>Klicka på en muskelgrupp</strong><br/><span style="color:var(--muted)">Visar set, effektiva reps och belastning.</span></div>
+  </section>
+  <section class="card">
+    <table>
+      <thead><tr><th>Muskelgrupp</th><th class="num">Set</th><th class="num">Eff. reps</th><th class="num">Belastning</th></tr></thead>
+      <tbody id="muscleTable"></tbody>
+    </table>
+  </section>
+  <script>
+    const DATA = {"updated_at": "2026-12-22 13:48", "periods": {"7": {"days": 7, "sessions": 2, "total_sets": 127, "total_load": 23153.0, "muscles": {"chest": {"label": "Bröst", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "shoulders": {"label": "Axlar", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "biceps": {"label": "Biceps", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "triceps": {"label": "Triceps", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "forearms": {"label": "Underarmar", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "core": {"label": "Bål / Mage", "load": 1355.0, "eff_reps": 54, "sets": 19, "intensity": 0.123, "exercises": ["hip_stability (FIT)", "leg_curl (FIT)", "plank (FIT)"]}, "quads": {"label": "Framsida lår", "load": 2288.6, "eff_reps": 107, "sets": 26, "intensity": 0.208, "exercises": ["hip_stability (FIT)", "leg_curl (FIT)", "lunge (FIT)", "squat (FIT)"]}, "calves": {"label": "Vader", "load": 11000.0, "eff_reps": 170, "sets": 6, "intensity": 1.0, "exercises": ["calf_raise (FIT)"]}, "upper_back": {"label": "Övre rygg", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "lats": {"label": "Lats / Rygg", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "lower_back": {"label": "Ländrygg", "load": 1685.0, "eff_reps": 32, "sets": 12, "intensity": 0.153, "exercises": ["deadlift (FIT)"]}, "glutes": {"label": "Säte", "load": 3973.6, "eff_reps": 139, "sets": 38, "intensity": 0.361, "exercises": ["deadlift (FIT)", "hip_stability (FIT)", "leg_curl (FIT)", "lunge (FIT)", "squat (FIT)"]}, "hamstrings": {"label": "Baksida lår", "load": 2851.1, "eff_reps": 88, "sets": 26, "intensity": 0.259, "exercises": ["deadlift (FIT)", "hip_stability (FIT)", "leg_curl (FIT)", "lunge (FIT)"]}}}, "28": {"days": 28, "sessions": 2, "total_sets": 127, "total_load": 23153.0, "muscles": {"chest": {"label": "Bröst", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "shoulders": {"label": "Axlar", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "biceps": {"label": "Biceps", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "triceps": {"label": "Triceps", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "forearms": {"label": "Underarmar", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "core": {"label": "Bål / Mage", "load": 1355.0, "eff_reps": 54, "sets": 19, "intensity": 0.123, "exercises": ["hip_stability (FIT)", "leg_curl (FIT)", "plank (FIT)"]}, "quads": {"label": "Framsida lår", "load": 2288.6, "eff_reps": 107, "sets": 26, "intensity": 0.208, "exercises": ["hip_stability (FIT)", "leg_curl (FIT)", "lunge (FIT)", "squat (FIT)"]}, "calves": {"label": "Vader", "load": 11000.0, "eff_reps": 170, "sets": 6, "intensity": 1.0, "exercises": ["calf_raise (FIT)"]}, "upper_back": {"label": "Övre rygg", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "lats": {"label": "Lats / Rygg", "load": 0.0, "eff_reps": 0, "sets": 0, "intensity": 0.0, "exercises": []}, "lower_back": {"label": "Ländrygg", "load": 1685.0, "eff_reps": 32, "sets": 12, "intensity": 0.153, "exercises": ["deadlift (FIT)"]}, "glutes": {"label": "Säte", "load": 3973.6, "eff_reps": 139, "sets": 38, "intensity": 0.361, "exercises": ["deadlift (FIT)", "hip_stability (FIT)", "leg_curl (FIT)", "lunge (FIT)", "squat (FIT)"]}, "hamstrings": {"label": "Baksida lår", "load": 2851.1, "eff_reps": 88, "sets": 26, "intensity": 0.259, "exercises": ["deadlift (FIT)", "hip_stability (FIT)", "leg_curl (FIT)", "lunge (FIT)"]}}}}};
+    let currentPeriod = 7;
+    function color(t) {
+      if (t <= 0) return "#2c313d";
+      if (t < 0.5) { const k=t*2; return `rgb(${Math.round(44+201*k)},${Math.round(49+109*k)},${Math.round(61-50*k)})`; }
+      const k=(t-0.5)*2; return `rgb(${Math.round(245-6*k)},${Math.round(158-90*k)},${Math.round(11+57*k)})`;
+    }
+    function showDetail(id) {
+      const m = DATA.periods[String(currentPeriod)].muscles[id];
+      if (!m) return;
+      document.getElementById("detailBox").innerHTML = `<strong>${m.label}</strong><br/><span style="color:var(--muted)">${m.sets} set · ${m.eff_reps} eff. reps · ${m.load.toLocaleString("sv-SE")} kg-belastning<br/>${m.exercises.join(", ") || "Inga pass"}</span>`;
+    }
+    function render() {
+      const p = DATA.periods[String(currentPeriod)];
+      document.getElementById("updatedAt").textContent = "Uppdaterad: " + DATA.updated_at;
+      document.getElementById("kpiSessions").textContent = p.sessions;
+      document.getElementById("kpiSets").textContent = p.total_sets;
+      document.getElementById("kpiLoad").textContent = p.total_load.toLocaleString("sv-SE") + " kg";
+      document.querySelectorAll(".muscle").forEach(el => {
+        const m = p.muscles[el.getAttribute("data-muscle")];
+        el.style.fill = m ? color(m.intensity) : "#2c313d";
+      });
+      document.getElementById("muscleTable").innerHTML = Object.entries(p.muscles)
+        .sort((a,b) => b[1].load - a[1].load)
+        .map(([id,m]) => `<tr style="cursor:pointer" onclick="showDetail('${id}')"><td><span class="dot" style="background:${color(m.intensity)}"></span>${m.label}</td><td class="num">${m.sets}</td><td class="num">${m.eff_reps}</td><td class="num">${m.load.toLocaleString("sv-SE")}</td></tr>`)
+        .join("");
+    }
+    function setPeriod(days) {
+      currentPeriod = days;
+      document.getElementById("btn7").classList.toggle("active", days === 7);
+      document.getElementById("btn28").classList.toggle("active", days === 28);
+      render();
+    }
+    document.querySelectorAll(".muscle").forEach(el => {
+      el.addEventListener("click", () => showDetail(el.getAttribute("data-muscle")));
+    });
+    render();
+  </script>
+</body>
+</html>
