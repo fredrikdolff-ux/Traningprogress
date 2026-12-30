@@ -2,3 +2,8 @@ Ny/
 Excel/
 __pycache__/
 .venv/
+.DS_Store
+.vscode/
+2027/
+Data to 2026/
+data_processed/
