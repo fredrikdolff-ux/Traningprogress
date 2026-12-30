@@ -34,18 +34,33 @@ def to_num(df: pd.DataFrame, col: str, default: float = 0.0) -> pd.Series:
 
 
 def parse_smart_date(series: pd.Series) -> pd.Series:
-    # Hantera både strängdatum och eventuella Excel-serienummer
-    dt = pd.to_datetime(series, errors="coerce")
-    bad = dt.isna() | (dt.dt.year < 2000)
-    if bad.any():
-        num = pd.to_numeric(series[bad], errors="coerce")
-        excel_mask = num.between(30000, 60000)
-        if excel_mask.any():
-            dt.loc[num[excel_mask].index] = pd.to_datetime(
-                num[excel_mask], unit="D", origin="1899-12-30", errors="coerce"
-            )
-    return dt
+    # Rensa ev. flyttal som "20260601.0" innan YYYYMMDD-matchning
+    raw = series.astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+    dt = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
 
+    ymd_mask = raw.str.fullmatch(r"\d{8}")
+    if ymd_mask.any():
+        dt.loc[ymd_mask] = pd.to_datetime(raw[ymd_mask], format="%Y%m%d", errors="coerce")
+
+    rem = dt.isna()
+    if rem.any():
+        dt.loc[rem] = pd.to_datetime(series[rem], errors="coerce")
+
+    rem = dt.isna() | (dt.dt.year < 2000)
+    if rem.any():
+        num = pd.to_numeric(series[rem], errors="coerce")
+        excel_m = num.between(30000, 60000)
+        if excel_m.any():
+            dt.loc[num[excel_m].index] = pd.to_datetime(
+                num[excel_m], unit="D", origin="1899-12-30", errors="coerce"
+            )
+        sec_m = num.between(1_000_000_000, 2_000_000_000)
+        if sec_m.any():
+            dt.loc[num[sec_m].index] = pd.to_datetime(num[sec_m], unit="s", errors="coerce")
+        ms_m = num.between(1_000_000_000_000, 2_000_000_000_000)
+        if ms_m.any():
+            dt.loc[num[ms_m].index] = pd.to_datetime(num[ms_m], unit="ms", errors="coerce")
+    return dt
 
 def load_csv(name: str) -> pd.DataFrame:
     p = PROC / name
@@ -97,6 +112,8 @@ def main() -> None:
     sets = load_csv("strength_sets.csv")
     health = load_csv("health_daily.csv")
 
+    slp_c = next((c for c in health.columns if "sleep" in c.lower() and "min" in c.lower()), None)
+  
     runs = act[act["surface"].isin(["road", "trail", "treadmill"])].copy() if not act.empty else pd.DataFrame()
     if not runs.empty:
         runs["distance_km"] = to_num(runs, "distance_km")
@@ -278,4 +295,3 @@ renderYear(); sp(7);
 
 if __name__ == "__main__":
     main()
-    
