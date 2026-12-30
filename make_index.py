@@ -33,14 +33,30 @@ def to_num(df: pd.DataFrame, col: str, default: float = 0.0) -> pd.Series:
     return pd.to_numeric(df[col], errors="coerce").fillna(default)
 
 
+def parse_smart_date(series: pd.Series) -> pd.Series:
+    # Hantera både strängdatum och eventuella Excel-serienummer
+    dt = pd.to_datetime(series, errors="coerce")
+    bad = dt.isna() | (dt.dt.year < 2000)
+    if bad.any():
+        num = pd.to_numeric(series[bad], errors="coerce")
+        excel_mask = num.between(30000, 60000)
+        if excel_mask.any():
+            dt.loc[num[excel_mask].index] = pd.to_datetime(
+                num[excel_mask], unit="D", origin="1899-12-30", errors="coerce"
+            )
+    return dt
+
+
 def load_csv(name: str) -> pd.DataFrame:
     p = PROC / name
     if not p.exists():
         return pd.DataFrame()
     df = pd.read_csv(p, low_memory=False)
-    if "date" in df.columns:
-        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    dcol = next((c for c in ["date", "Date", "Datum"] if c in df.columns), None)
+    if dcol:
+        df["date"] = parse_smart_date(df[dcol])
         df = df.dropna(subset=["date"])
+        df = df[df["date"].dt.year >= 2000]
     return df
 
 
@@ -54,7 +70,10 @@ def strength_period(sets_df: pd.DataFrame, days: int, ref: datetime) -> dict:
             cat = str(r.get("category") or "").lower()
             reps_num = pd.to_numeric(r.get("reps"), errors="coerce")
             reps = 0.0 if pd.isna(reps_num) else float(reps_num)
-            matched = [k for k, (_, keys) in MUSCLES.items() if k in cat or any(t in cat for t in keys.split("; "))]
+            matched = [
+                k for k, (_, keys) in MUSCLES.items()
+                if k in cat or any(t in cat for t in keys.split("; "))
+            ]
             if not matched:
                 matched = ["quads", "glutes", "core"]
             for k in matched:
@@ -72,26 +91,39 @@ def strength_period(sets_df: pd.DataFrame, days: int, ref: datetime) -> dict:
             "intensity": round(v["sets"] / mx, 3) if mx > 0 else 0.0,
         }
     return {"days": days, "total_sets": total_sets, "muscles": out}
+
 def main() -> None:
     act = load_csv("activities.csv")
     sets = load_csv("strength_sets.csv")
     health = load_csv("health_daily.csv")
 
     runs = act[act["surface"].isin(["road", "trail", "treadmill"])].copy() if not act.empty else pd.DataFrame()
-    tot_km = round(float(to_num(runs, "distance_km").sum()), 1) if not runs.empty else 0.0
-    tot_hm = int(round(float(to_num(runs, "elev_gain_m").sum()))) if not runs.empty else 0
+    if not runs.empty:
+        runs["distance_km"] = to_num(runs, "distance_km")
+        runs["elev_gain_m"] = to_num(runs, "elev_gain_m")
+        runs["avg_hr"] = pd.to_numeric(runs.get("avg_hr"), errors="coerce")
+        runs["year"] = runs["date"].dt.year.astype(int)
 
+    years = sorted(runs["year"].unique().tolist()) if not runs.empty else [datetime.now().year]
+    cur_year = years[-1]
+
+    # Årets KPI (senaste året med data)
+    cur_runs = runs[runs["year"] == cur_year] if not runs.empty else pd.DataFrame()
+    year_km = round(float(cur_runs["distance_km"].sum()), 1) if not cur_runs.empty else 0.0
+    year_hm = int(round(float(cur_runs["elev_gain_m"].sum()))) if not cur_runs.empty else 0
+
+    # Kumulativ höjdmeter 2025 vs 2027
     days_idx = list(range(1, 366))
     labels = [(datetime(2025, 1, 1) + timedelta(days=d - 1)).strftime("%b %d") for d in days_idx]
 
-    def curve(yr: int):
+    def elev_curve(yr: int):
         if runs.empty:
             return [None] * 365
-        sub = runs[runs["date"].dt.year == yr].copy()
+        sub = runs[runs["year"] == yr].copy()
         if sub.empty:
             return [None] * 365
         sub["doy"] = sub["date"].dt.dayofyear
-        mp = {int(k): round(float(v), 1) for k, v in sub.groupby("doy")["distance_km"].sum().cumsum().items()}
+        mp = {int(k): int(round(float(v))) for k, v in sub.groupby("doy")["elev_gain_m"].sum().cumsum().items()}
         out, last = [], None
         for d in days_idx:
             if d in mp:
@@ -99,35 +131,38 @@ def main() -> None:
             out.append(last)
         return out
 
-    monthly = []
-    if not runs.empty:
-        runs["month"] = runs["date"].dt.to_period("M").astype(str)
-        piv = runs.pivot_table(index="month", columns="surface", values="distance_km", aggfunc="sum", fill_value=0.0)
-        for m in sorted(piv.index.tolist())[-24:]:
+    # Data per år för fliken "Löpning"
+    by_year = {}
+    for yr in years:
+        sub = runs[runs["year"] == yr].copy()
+        sub["month"] = sub["date"].dt.month
+        piv = sub.pivot_table(index="month", columns="surface", values="distance_km", aggfunc="sum", fill_value=0.0)
+        m_names = ["Jan", "Feb", "Mar", "Apr", "Maj", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dec"]
+        monthly = []
+        for m in range(1, 13):
             monthly.append({
-                "month": m,
-                "road": round(float(piv.loc[m, "road"]) if "road" in piv.columns else 0.0, 1),
-                "trail": round(float(piv.loc[m, "trail"]) if "trail" in piv.columns else 0.0, 1),
-                "treadmill": round(float(piv.loc[m, "treadmill"]) if "treadmill" in piv.columns else 0.0, 1),
+                "month": m_names[m - 1],
+                "road": round(float(piv.loc[m, "road"]) if (m in piv.index and "road" in piv.columns) else 0.0, 1),
+                "trail": round(float(piv.loc[m, "trail"]) if (m in piv.index and "trail" in piv.columns) else 0.0, 1),
+                "treadmill": round(float(piv.loc[m, "treadmill"]) if (m in piv.index and "treadmill" in piv.columns) else 0.0, 1),
             })
-
-    rolling = []
-    if not runs.empty:
-        d = runs.groupby(runs["date"].dt.date).agg(
-            km=("distance_km", "sum"),
-            hr=("avg_hr", "mean"),
-        ).reset_index()
+        d = sub.groupby(sub["date"].dt.date).agg(km=("distance_km", "sum"), hr=("avg_hr", "mean")).reset_index()
         d["date_s"] = pd.to_datetime(d["date"]).dt.strftime("%Y-%m-%d")
-        d = d.sort_values("date_s").tail(180)
+        d = d.sort_values("date_s")
         d["km28"] = d["km"].rolling(28, min_periods=1).sum().round(1)
         d["hr7"] = d["hr"].rolling(7, min_periods=1).mean().round(1)
-        for _, r in d.iterrows():
-            rolling.append({
-                "date": r["date_s"],
-                "km28": float(r["km28"]),
-                "hr7": None if pd.isna(r["hr7"]) else float(r["hr7"]),
-            })
+        rolling = [
+            {"date": r["date_s"], "km28": float(r["km28"]), "hr7": None if pd.isna(r["hr7"]) else float(r["hr7"])}
+            for _, r in d.iterrows()
+        ]
+        by_year[str(yr)] = {
+            "km": round(float(sub["distance_km"].sum()), 1),
+            "hm": int(round(float(sub["elev_gain_m"].sum()))),
+            "monthly": monthly,
+            "rolling": rolling,
+        }
 
+    # Hälsa (filtrerad på riktiga datum >= 2000)
     rec = []
     latest_h = {}
     if not health.empty:
@@ -149,12 +184,13 @@ def main() -> None:
     ref = sets["date"].max().to_pydatetime() if not sets.empty else datetime.now()
     payload = {
         "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "tot_km": tot_km,
-        "tot_hm": tot_hm,
+        "years": years,
+        "cur_year": cur_year,
+        "year_km": year_km,
+        "year_hm": year_hm,
         "latest_h": latest_h,
-        "cmp": {"labels": labels, "y2025": curve(2025), "y2027": curve(2027)},
-        "monthly": monthly,
-        "rolling": rolling,
+        "cmp": {"labels": labels, "y2025": elev_curve(2025), "y2027": elev_curve(2027)},
+        "by_year": by_year,
         "recovery": rec,
         "strength": {"7": strength_period(sets, 7, ref), "28": strength_period(sets, 28, ref)},
     }
@@ -171,6 +207,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#0c0d10;
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px}
 .kpi,.card{background:#16181d;border:1px solid #262a33;border-radius:14px;padding:14px;margin-bottom:12px}
 .val{font-size:1.25rem;font-weight:700;margin-top:4px}
+.yrnav{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .bodies{display:grid;grid-template-columns:1fr 1fr;gap:12px;justify-items:center}
 svg{width:100%;max-width:200px;height:auto}.sil{fill:#1f232b;stroke:#323743}.m{fill:#2c313d;stroke:#111;cursor:pointer}
 .box{margin-top:10px;padding:10px;border-radius:10px;background:#101216;border:1px solid #262a33}
@@ -184,15 +221,22 @@ svg{width:100%;max-width:200px;height:auto}.sil{fill:#1f232b;stroke:#323743}.m{f
 </div>
 <div id="p-overview" class="panel active">
   <div class="kpis">
-    <div class="kpi"><div class="sub" style="margin:0">Total löpning</div><div class="val" id="kKm"></div></div>
-    <div class="kpi"><div class="sub" style="margin:0">Höjdmeter</div><div class="val" id="kHm"></div></div>
+    <div class="kpi"><div class="sub" style="margin:0" id="lblKm">Årets löpning</div><div class="val" id="kKm"></div></div>
+    <div class="kpi"><div class="sub" style="margin:0" id="lblHm">Årets höjdmeter</div><div class="val" id="kHm"></div></div>
     <div class="kpi"><div class="sub" style="margin:0">Styrkeset (28d)</div><div class="val" id="kSets"></div></div>
     <div class="kpi"><div class="sub" style="margin:0">Vilopuls / HRV</div><div class="val" id="kH"></div></div>
   </div>
-  <div class="card"><div class="sub">2025 vs 2027 kumulativ km (120 km brytpunkt · 169 km mål)</div><canvas id="cmpChart" height="110"></canvas></div>
+  <div class="card"><div class="sub">Kumulativ höjdmeter: 2025 vs 2027 (hm)</div><canvas id="cmpChart" height="110"></canvas></div>
 </div>
 <div id="p-running" class="panel">
-  <div class="card"><div class="sub">Månad per underlag</div><canvas id="surfChart" height="115"></canvas></div>
+  <div class="card">
+    <div class="yrnav">
+      <button class="tab" onclick="stepYear(-1)">← Föregående år</button>
+      <div style="text-align:center"><strong id="yrTitle" style="font-size:1.1rem"></strong><div class="sub" style="margin:2px 0 0" id="yrSum"></div></div>
+      <button class="tab" onclick="stepYear(1)">Nästa år →</button>
+    </div>
+    <div class="sub">Månad per underlag</div><canvas id="surfChart" height="115"></canvas>
+  </div>
   <div class="card"><div class="sub">Rullande 28d km &amp; 7d puls</div><canvas id="rollChart" height="115"></canvas></div>
 </div>
 <div id="p-recovery" class="panel">
@@ -212,18 +256,21 @@ svg{width:100%;max-width:200px;height:auto}.sil{fill:#1f232b;stroke:#323743}.m{f
   </div>
 </div>
 <script>
-const D = __DATA__; let curD = 7;
+const D = __DATA__; let curD = 7; let yrIdx = D.years.indexOf(D.cur_year); if(yrIdx<0) yrIdx=D.years.length-1;
+let surfC=null, rollC=null;
 function tab(id,b){document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.getElementById('p-'+id).classList.add('active');b.classList.add('active');}
 function col(t){if(!t)return'#2c313d';if(t<.5){const k=t*2;return`rgb(${Math.round(44+201*k)},${Math.round(49+109*k)},${Math.round(61-50*k)})`}const k=(t-.5)*2;return`rgb(${Math.round(245-6*k)},${Math.round(158-90*k)},${Math.round(11+57*k)})`}
 function sp(d){curD=d;b7.classList.toggle('active',d===7);b28.classList.toggle('active',d===28);const p=D.strength[String(d)];document.querySelectorAll('.m').forEach(el=>{const m=p.muscles[el.dataset.m];el.style.fill=col(m?m.intensity:0);});}
 document.querySelectorAll('.m').forEach(el=>el.addEventListener('click',()=>{const m=D.strength[String(curD)].muscles[el.dataset.m];if(m)box.textContent=`${m.label}: ${m.sets} set, ${m.reps} reps`;}));
-meta.textContent='Uppdaterad '+D.updated; kKm.textContent=D.tot_km+' km'; kHm.textContent=D.tot_hm+' hm'; kSets.textContent=D.strength['28'].total_sets;
-kH.textContent=`${D.latest_h.rhr??'–'} / ${D.latest_h.hrv??'–'}`;
-new Chart(cmpChart,{type:'line',data:{labels:D.cmp.labels,datasets:[{label:'2025',data:D.cmp.y2025,borderColor:'#9ca3af',pointRadius:0},{label:'2027',data:D.cmp.y2027,borderColor:'#f59e0b',pointRadius:0},{label:'120 km',data:D.cmp.labels.map(()=>120),borderColor:'#ef4444',borderDash:[5,5],pointRadius:0},{label:'169 km',data:D.cmp.labels.map(()=>169),borderColor:'#22c55e',borderDash:[2,4],pointRadius:0}]}});
-new Chart(surfChart,{type:'bar',data:{labels:D.monthly.map(x=>x.month),datasets:[{label:'Väg',data:D.monthly.map(x=>x.road),backgroundColor:'#60a5fa'},{label:'Trail',data:D.monthly.map(x=>x.trail),backgroundColor:'#34d399'},{label:'Maskin',data:D.monthly.map(x=>x.treadmill),backgroundColor:'#f59e0b'}]},options:{scales:{x:{stacked:true},y:{stacked:true}}}});
-new Chart(rollChart,{type:'line',data:{labels:D.rolling.map(x=>x.date),datasets:[{label:'28d km',data:D.rolling.map(x=>x.km28),borderColor:'#f59e0b',pointRadius:0},{label:'7d puls',data:D.rolling.map(x=>x.hr7),borderColor:'#f87171',pointRadius:0}]}});
+function renderYear(){const yr=D.years[yrIdx];const y=D.by_year[String(yr)];yrTitle.textContent=yr;yrSum.textContent=`${y.km} km · ${y.hm} hm`;if(surfC)surfC.destroy();if(rollC)rollC.destroy();
+surfC=new Chart(surfChart,{type:'bar',data:{labels:y.monthly.map(x=>x.month),datasets:[{label:'Väg',data:y.monthly.map(x=>x.road),backgroundColor:'#60a5fa'},{label:'Trail',data:y.monthly.map(x=>x.trail),backgroundColor:'#34d399'},{label:'Maskin',data:y.monthly.map(x=>x.treadmill),backgroundColor:'#f59e0b'}]},options:{scales:{x:{stacked:true},y:{stacked:true}}}});
+rollC=new Chart(rollChart,{type:'line',data:{labels:y.rolling.map(x=>x.date),datasets:[{label:'28d km',data:y.rolling.map(x=>x.km28),borderColor:'#f59e0b',pointRadius:0},{label:'7d puls',data:y.rolling.map(x=>x.hr7),borderColor:'#f87171',pointRadius:0}]}});}
+function stepYear(delta){const next=yrIdx+delta;if(next>=0&&next<D.years.length){yrIdx=next;renderYear();}}
+meta.textContent='Uppdaterad '+D.updated; lblKm.textContent=`Löpning (${D.cur_year})`; lblHm.textContent=`Höjdmeter (${D.cur_year})`;
+kKm.textContent=D.year_km+' km'; kHm.textContent=D.year_hm+' hm'; kSets.textContent=D.strength['28'].total_sets; kH.textContent=`${D.latest_h.rhr??'–'} / ${D.latest_h.hrv??'–'}`;
+new Chart(cmpChart,{type:'line',data:{labels:D.cmp.labels,datasets:[{label:'2025 (hm)',data:D.cmp.y2025,borderColor:'#9ca3af',pointRadius:0},{label:'2027 (hm)',data:D.cmp.y2027,borderColor:'#f59e0b',pointRadius:0}]}});
 new Chart(recChart,{type:'line',data:{labels:D.recovery.map(x=>x.date),datasets:[{label:'Vilopuls',data:D.recovery.map(x=>x.rhr),borderColor:'#f87171',pointRadius:0},{label:'HRV',data:D.recovery.map(x=>x.hrv),borderColor:'#38bdf8',pointRadius:0}]}});
-sp(7);
+renderYear(); sp(7);
 </script></body></html>"""
     OUT.write_text(template.replace("__DATA__", json.dumps(payload, ensure_ascii=False)), encoding="utf-8")
     print("Skrev", OUT, "set:", len(sets))
@@ -231,3 +278,4 @@ sp(7);
 
 if __name__ == "__main__":
     main()
+    
