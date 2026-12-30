@@ -34,7 +34,6 @@ def to_num(df: pd.DataFrame, col: str, default: float = 0.0) -> pd.Series:
 
 
 def parse_smart_date(series: pd.Series) -> pd.Series:
-    # Rensa ev. flyttal som "20260601.0" innan YYYYMMDD-matchning
     raw = series.astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
     dt = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
 
@@ -54,13 +53,8 @@ def parse_smart_date(series: pd.Series) -> pd.Series:
             dt.loc[num[excel_m].index] = pd.to_datetime(
                 num[excel_m], unit="D", origin="1899-12-30", errors="coerce"
             )
-        sec_m = num.between(1_000_000_000, 2_000_000_000)
-        if sec_m.any():
-            dt.loc[num[sec_m].index] = pd.to_datetime(num[sec_m], unit="s", errors="coerce")
-        ms_m = num.between(1_000_000_000_000, 2_000_000_000_000)
-        if ms_m.any():
-            dt.loc[num[ms_m].index] = pd.to_datetime(num[ms_m], unit="ms", errors="coerce")
     return dt
+
 
 def load_csv(name: str) -> pd.DataFrame:
     p = PROC / name
@@ -112,8 +106,6 @@ def main() -> None:
     sets = load_csv("strength_sets.csv")
     health = load_csv("health_daily.csv")
 
-    slp_c = next((c for c in health.columns if "sleep" in c.lower() and "min" in c.lower()), None)
-  
     runs = act[act["surface"].isin(["road", "trail", "treadmill"])].copy() if not act.empty else pd.DataFrame()
     if not runs.empty:
         runs["distance_km"] = to_num(runs, "distance_km")
@@ -124,23 +116,26 @@ def main() -> None:
     years = sorted(runs["year"].unique().tolist()) if not runs.empty else [datetime.now().year]
     cur_year = years[-1]
 
-    # Årets KPI (senaste året med data)
     cur_runs = runs[runs["year"] == cur_year] if not runs.empty else pd.DataFrame()
     year_km = round(float(cur_runs["distance_km"].sum()), 1) if not cur_runs.empty else 0.0
     year_hm = int(round(float(cur_runs["elev_gain_m"].sum()))) if not cur_runs.empty else 0
 
-    # Kumulativ höjdmeter 2025 vs 2027
-    days_idx = list(range(1, 366))
-    labels = [(datetime(2025, 1, 1) + timedelta(days=d - 1)).strftime("%b %d") for d in days_idx]
+    # 1 januari till 1 juni (doy 1..152)
+    start_d = datetime(2025, 1, 1)
+    end_d = datetime(2025, 6, 1)
+    n_days = (end_d - start_d).days + 1
+    days_idx = list(range(1, n_days + 1))
+    labels = [(start_d + timedelta(days=i)).strftime("%b %d") for i in range(n_days)]
 
-    def elev_curve(yr: int):
+    def cum_curve(yr: int, col: str, is_int: bool = False):
         if runs.empty:
-            return [None] * 365
-        sub = runs[runs["year"] == yr].copy()
+            return [None] * n_days
+        sub = runs[(runs["year"] == yr) & (runs["date"].dt.dayofyear <= n_days)].copy()
         if sub.empty:
-            return [None] * 365
+            return [None] * n_days
         sub["doy"] = sub["date"].dt.dayofyear
-        mp = {int(k): int(round(float(v))) for k, v in sub.groupby("doy")["elev_gain_m"].sum().cumsum().items()}
+        s = sub.groupby("doy")[col].sum().cumsum()
+        mp = {int(k): (int(round(v)) if is_int else round(float(v), 1)) for k, v in s.items()}
         out, last = [], None
         for d in days_idx:
             if d in mp:
@@ -148,21 +143,21 @@ def main() -> None:
             out.append(last)
         return out
 
-    # Data per år för fliken "Löpning"
     by_year = {}
+    m_names = ["Jan", "Feb", "Mar", "Apr", "Maj", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dec"]
     for yr in years:
         sub = runs[runs["year"] == yr].copy()
         sub["month"] = sub["date"].dt.month
         piv = sub.pivot_table(index="month", columns="surface", values="distance_km", aggfunc="sum", fill_value=0.0)
-        m_names = ["Jan", "Feb", "Mar", "Apr", "Maj", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dec"]
-        monthly = []
-        for m in range(1, 13):
-            monthly.append({
+        monthly = [
+            {
                 "month": m_names[m - 1],
                 "road": round(float(piv.loc[m, "road"]) if (m in piv.index and "road" in piv.columns) else 0.0, 1),
                 "trail": round(float(piv.loc[m, "trail"]) if (m in piv.index and "trail" in piv.columns) else 0.0, 1),
                 "treadmill": round(float(piv.loc[m, "treadmill"]) if (m in piv.index and "treadmill" in piv.columns) else 0.0, 1),
-            })
+            }
+            for m in range(1, 13)
+        ]
         d = sub.groupby(sub["date"].dt.date).agg(km=("distance_km", "sum"), hr=("avg_hr", "mean")).reset_index()
         d["date_s"] = pd.to_datetime(d["date"]).dt.strftime("%Y-%m-%d")
         d = d.sort_values("date_s")
@@ -179,22 +174,24 @@ def main() -> None:
             "rolling": rolling,
         }
 
-    # Hälsa (filtrerad på riktiga datum >= 2000)
     rec = []
     latest_h = {}
     if not health.empty:
         h = health.sort_values("date").tail(180).copy()
         h["date_s"] = h["date"].dt.strftime("%Y-%m-%d")
-        rhr_c = next((c for c in h.columns if "rhr" in c.lower() or "resting" in c.lower() or "vilopuls" in c.lower()), None)
+        rhr_c = next((c for c in h.columns if "resting" in c.lower() or "rhr" in c.lower()), None)
         hrv_c = next((c for c in h.columns if "hrv" in c.lower()), None)
+        slp_c = next((c for c in h.columns if "total sleep" in c.lower()), None)
         for _, r in h.iterrows():
-            rhr = None if not rhr_c or pd.isna(r[rhr_c]) else float(pd.to_numeric(r[rhr_c], errors="coerce"))
-            hrv = None if not hrv_c or pd.isna(r[hrv_c]) else float(pd.to_numeric(r[hrv_c], errors="coerce"))
-            if rhr is not None and pd.isna(rhr):
-                rhr = None
-            if hrv is not None and pd.isna(hrv):
-                hrv = None
-            rec.append({"date": r["date_s"], "rhr": rhr, "hrv": hrv})
+            rhr_v = pd.to_numeric(r[rhr_c], errors="coerce") if rhr_c else float("nan")
+            hrv_v = pd.to_numeric(r[hrv_c], errors="coerce") if hrv_c else float("nan")
+            slp_v = pd.to_numeric(r[slp_c], errors="coerce") if slp_c else float("nan")
+            rec.append({
+                "date": r["date_s"],
+                "rhr": None if pd.isna(rhr_v) else float(rhr_v),
+                "hrv": None if pd.isna(hrv_v) else float(hrv_v),
+                "sleep_h": None if pd.isna(slp_v) else round(float(slp_v) / 60.0, 1),
+            })
         if rec:
             latest_h = rec[-1]
 
@@ -206,7 +203,13 @@ def main() -> None:
         "year_km": year_km,
         "year_hm": year_hm,
         "latest_h": latest_h,
-        "cmp": {"labels": labels, "y2025": elev_curve(2025), "y2027": elev_curve(2027)},
+        "cmp": {
+            "labels": labels,
+            "km2025": cum_curve(2025, "distance_km", False),
+            "km2027": cum_curve(2027, "distance_km", False),
+            "hm2025": cum_curve(2025, "elev_gain_m", True),
+            "hm2027": cum_curve(2027, "elev_gain_m", True),
+        },
         "by_year": by_year,
         "recovery": rec,
         "strength": {"7": strength_period(sets, 7, ref), "28": strength_period(sets, 28, ref)},
@@ -243,7 +246,7 @@ svg{width:100%;max-width:200px;height:auto}.sil{fill:#1f232b;stroke:#323743}.m{f
     <div class="kpi"><div class="sub" style="margin:0">Styrkeset (28d)</div><div class="val" id="kSets"></div></div>
     <div class="kpi"><div class="sub" style="margin:0">Vilopuls / HRV</div><div class="val" id="kH"></div></div>
   </div>
-  <div class="card"><div class="sub">Kumulativ höjdmeter: 2025 vs 2027 (hm)</div><canvas id="cmpChart" height="110"></canvas></div>
+  <div class="card"><div class="sub">1 jan – 1 jun: Kumulativ km (vänster) &amp; höjdmeter (höger), 2025 vs 2027</div><canvas id="cmpChart" height="120"></canvas></div>
 </div>
 <div id="p-running" class="panel">
   <div class="card">
@@ -257,7 +260,7 @@ svg{width:100%;max-width:200px;height:auto}.sil{fill:#1f232b;stroke:#323743}.m{f
   <div class="card"><div class="sub">Rullande 28d km &amp; 7d puls</div><canvas id="rollChart" height="115"></canvas></div>
 </div>
 <div id="p-recovery" class="panel">
-  <div class="card"><div class="sub">Vilopuls &amp; HRV</div><canvas id="recChart" height="120"></canvas></div>
+  <div class="card"><div class="sub">Vilopuls, HRV &amp; sömn (h)</div><canvas id="recChart" height="120"></canvas></div>
 </div>
 <div id="p-strength" class="panel">
   <div class="card">
@@ -285,12 +288,21 @@ rollC=new Chart(rollChart,{type:'line',data:{labels:y.rolling.map(x=>x.date),dat
 function stepYear(delta){const next=yrIdx+delta;if(next>=0&&next<D.years.length){yrIdx=next;renderYear();}}
 meta.textContent='Uppdaterad '+D.updated; lblKm.textContent=`Löpning (${D.cur_year})`; lblHm.textContent=`Höjdmeter (${D.cur_year})`;
 kKm.textContent=D.year_km+' km'; kHm.textContent=D.year_hm+' hm'; kSets.textContent=D.strength['28'].total_sets; kH.textContent=`${D.latest_h.rhr??'–'} / ${D.latest_h.hrv??'–'}`;
-new Chart(cmpChart,{type:'line',data:{labels:D.cmp.labels,datasets:[{label:'2025 (hm)',data:D.cmp.y2025,borderColor:'#9ca3af',pointRadius:0},{label:'2027 (hm)',data:D.cmp.y2027,borderColor:'#f59e0b',pointRadius:0}]}});
-new Chart(recChart,{type:'line',data:{labels:D.recovery.map(x=>x.date),datasets:[{label:'Vilopuls',data:D.recovery.map(x=>x.rhr),borderColor:'#f87171',pointRadius:0},{label:'HRV',data:D.recovery.map(x=>x.hrv),borderColor:'#38bdf8',pointRadius:0}]}});
+new Chart(cmpChart,{type:'line',data:{labels:D.cmp.labels,datasets:[
+  {label:'2025 km',data:D.cmp.km2025,borderColor:'#9ca3af',yAxisID:'yKm',pointRadius:0},
+  {label:'2027 km',data:D.cmp.km2027,borderColor:'#60a5fa',yAxisID:'yKm',pointRadius:0},
+  {label:'2025 hm',data:D.cmp.hm2025,borderColor:'#d1d5db',borderDash:[5,4],yAxisID:'yHm',pointRadius:0},
+  {label:'2027 hm',data:D.cmp.hm2027,borderColor:'#f59e0b',borderDash:[5,4],yAxisID:'yHm',pointRadius:0}
+]},options:{scales:{yKm:{type:'linear',position:'left',title:{display:true,text:'km'}},yHm:{type:'linear',position:'right',grid:{drawOnChartArea:false},title:{display:true,text:'hm'}}}}});
+new Chart(recChart,{type:'line',data:{labels:D.recovery.map(x=>x.date),datasets:[
+  {label:'Vilopuls',data:D.recovery.map(x=>x.rhr),borderColor:'#f87171',pointRadius:0},
+  {label:'HRV',data:D.recovery.map(x=>x.hrv),borderColor:'#38bdf8',pointRadius:0},
+  {label:'Sömn (h)',data:D.recovery.map(x=>x.sleep_h),borderColor:'#a78bfa',pointRadius:0}
+]}});
 renderYear(); sp(7);
 </script></body></html>"""
     OUT.write_text(template.replace("__DATA__", json.dumps(payload, ensure_ascii=False)), encoding="utf-8")
-    print("Skrev", OUT, "set:", len(sets))
+    print("Skrev", OUT, "set:", len(sets), "hälsa:", len(rec))
 
 
 if __name__ == "__main__":
