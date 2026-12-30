@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -63,7 +64,7 @@ def strength_period(sets_df: pd.DataFrame, days: int, ref: datetime) -> dict:
     out = {}
     for k, v in counts.items():
         reps_val = v["reps"]
-        safe_reps = 0 if (pd.isna(reps_val) or not pd.isfinite(reps_val)) else int(round(reps_val))
+        safe_reps = 0 if (pd.isna(reps_val) or not math.isfinite(reps_val)) else int(round(reps_val))
         out[k] = {
             "label": v["label"],
             "sets": v["sets"],
@@ -230,4 +231,3 @@ sp(7);
 
 if __name__ == "__main__":
     main()
-    
